@@ -14,6 +14,7 @@ dsh Web GUI 的宿主侧：所有客户端形态共享的 API 网关，以及承
 | [`directory-picker-browse/`](directory-picker-browse/README.zh.md) | 应用内目录浏览器后端和交互 | 注册 `ctx.directoryPicker` |
 | [`directory-picker-auto/`](directory-picker-auto/README.zh.md) | 宿主自适应选择器组合 | 挂载一个后端 |
 | [`plugin-inventory/`](plugin-inventory/README.zh.md) | 当前 Loader 条目的只读投影 | Remote `pluginInventory/list` |
+| [`git-worklocation/`](git-worklocation/README.zh.md) | git 工作位置能力：探测 worktree/分支，创建 worktree | `ctx.gitWorklocation` |
 
 `apiproxy` 保持传输无关；[`client/connection`](../client/connection/README.zh.md) 提供浏览器／HTTP 载体。选择器实现可在共享 seam 后互相替换。
 
