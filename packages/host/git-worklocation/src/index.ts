@@ -12,7 +12,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import type { BranchInfo, CreateWorktreeResult, GitWorklocationFailure, WorkLocationInfo } from './types.ts'
 import { parseWorktreePorcelain, type WorktreeEntry } from './porcelain.ts'
 import { sanitizeBranchName, worktreeDirectoryName } from './paths.ts'
-import { runGit } from './run.ts'
+import { runGit, shellQuoteArg } from './run.ts'
 
 /** Validated plugin config; deployment-varying choices live here, not in code. */
 export interface Config {
@@ -142,7 +142,7 @@ export class GitWorklocationService extends Service {
    * @returns the parsed entries in git's order.
    * @throws GitWorklocationError `not-a-repo` / `git-unavailable`.
    */
-  async listWorktrees(workdir: string, signal: AbortSignal): Promise<WorktreeEntry[]> {
+  private async listWorktrees(workdir: string, signal: AbortSignal): Promise<WorktreeEntry[]> {
     const out = await this.runGitOrThrow('git worktree list --porcelain', workdir, signal, notARepo)
     return parseWorktreePorcelain(out)
   }
@@ -154,7 +154,7 @@ export class GitWorklocationService extends Service {
    * @returns the branch names in git's order.
    * @throws GitWorklocationError `not-a-repo` / `git-unavailable`.
    */
-  async listBranches(workdir: string, signal: AbortSignal): Promise<string[]> {
+  private async listBranches(workdir: string, signal: AbortSignal): Promise<string[]> {
     const out = await this.runGitOrThrow("git branch --format '%(refname:short)'", workdir, signal, notARepo)
     return out.split('\n').map(line => line.trim()).filter(line => line !== '')
   }
@@ -167,11 +167,13 @@ export class GitWorklocationService extends Service {
    * @param mainPath - the repository's main worktree path.
    * @param branch - the existing local branch the worktree will hold.
    * @param directoryName - explicit directory name under the worktree parent;
-   *   defaults to `<repoBasename>-<sanitizedBranch>`.
+   *   must be one path segment (no `/` or `\`, not `.`/`..`) and defaults to
+   *   `<repoBasename>-<sanitizedBranch>`.
    * @param signal - abort signal killing the underlying git invocation.
    * @returns the worktree path and whether this call created it.
-   * @throws GitWorklocationError `invalid-branch-name` / `branch-missing` /
-   *   `worktree-exists` / `create-failed` / `git-unavailable`.
+   * @throws GitWorklocationError `invalid-branch-name` / `invalid-path` /
+   *   `branch-missing` / `worktree-exists` / `create-failed` /
+   *   `git-unavailable`.
    */
   async createWorktree(
     mainPath: string,
@@ -181,6 +183,9 @@ export class GitWorklocationService extends Service {
   ): Promise<CreateWorktreeResult> {
     const sanitized = sanitizeBranchName(branch)
     if (sanitized === '') throw new GitWorklocationError({ kind: 'invalid-branch-name', branch })
+    if (directoryName !== undefined && (directoryName.includes('/') || directoryName.includes('\\') || directoryName === '.' || directoryName === '..')) {
+      throw new GitWorklocationError({ kind: 'invalid-path', path: directoryName })
+    }
     const name = directoryName ?? worktreeDirectoryName(mainPath, branch)
     const parent = this.config.worktreeParentPath ?? mainPath.split('/').slice(0, -1).join('/')
     const target = `${parent}/${name}`
@@ -191,9 +196,11 @@ export class GitWorklocationService extends Service {
       if (existing.branch === branch) return { path: target, created: false }
       throw new GitWorklocationError({ kind: 'worktree-exists', path: target })
     }
-    // `--` keeps a leading-dash directoryName from parsing as an option;
-    // JSON string quoting is shell-double-quote safe for the path/branch charset.
-    const command = `git worktree add -- ${JSON.stringify(target)} ${JSON.stringify(branch)}`
+    // Single-quote escaping is fully opaque to shell expansion, so a branch
+    // name or path containing spaces, quotes, `$`, or backticks reaches git as
+    // one literal argv element; `--` keeps a leading-dash argument off the
+    // option parser.
+    const command = `git worktree add -- ${shellQuoteArg(target)} ${shellQuoteArg(branch)}`
     await this.runGitOrThrow(command, mainPath, signal, stderr => ({ kind: 'create-failed', stderr }))
     return { path: target, created: true }
   }
