@@ -14,7 +14,7 @@ import type { Scoped } from '@deepseek-ai/dsh-scope'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { SESSION_FORMAT_VERSION, SessionId } from './types.ts'
 import type { TypertLookup } from '@deepseek-ai/dsh-typert-protocol'
-import type { CreateSessionOptions, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SurfaceIntent, SurfaceEventType } from './types.ts'
+import type { CreateSessionOptions, CwdBearingSession, EpochHeader, PrepareSessionOptions, RequestContext, SessionEvent, SessionEventMap, SessionEventType, SessionHeader, SurfaceIntent, SurfaceEventType } from './types.ts'
 import { snapshotJsonValue } from './json.ts'
 import { deriveEventMessage, SurfaceManager } from './surface.ts'
 import type { SessionSurface } from './surface.ts'
@@ -698,6 +698,39 @@ export class Session {
     return this.contextFold
   }
 
+  /**
+   * Cached fold of the `session/cwd` events; `null` marks "never folded" —
+   * unlike the header folds, an unfolded log still has an answer (the
+   * header's creation-time `cwd`), so a missing cache is not the fold
+   * result. See {@link effectiveCwd}.
+   */
+  private cwdFold: string | undefined | null = null
+  /** Log position (events consumed) the cwd fold has reached. */
+  private cwdFoldSeq = 0
+
+  /**
+   * The session's effective working directory: the latest `session/cwd`
+   * event's value, falling back to the creation-time header `cwd`. The
+   * header never changes; model-visible readers must use this fold — the
+   * live twin of {@link resolveSessionCwd}.
+   * @returns the effective cwd, or `undefined` when neither source exists.
+   */
+  effectiveCwd(): string | undefined {
+    if (this.cwdFold === null || this.cwdFoldSeq < this.log.length) {
+      let cwd: string | undefined
+      for (let index = this.log.length - 1; index >= 0; index -= 1) {
+        const event = this.log[index]
+        if (event?.type === 'session/cwd') {
+          cwd = event.data.cwd
+          break
+        }
+      }
+      this.cwdFold = cwd ?? this.header.cwd
+      this.cwdFoldSeq = this.log.length
+    }
+    return this.cwdFold ?? undefined
+  }
+
   /** The derived-message cache: frozen projections, extended per unseen node. */
   private derived: Message[] = []
   /** Surface position (nodes projected) the cache has reached. */
@@ -755,6 +788,21 @@ export class Session {
   deriveEventMessage(event: SessionEvent): Message | null {
     return deriveEventMessage(event)
   }
+}
+
+/**
+ * Fold the effective cwd from a header-plus-log view — the cold twin of
+ * `Session.effectiveCwd()`: the latest `session/cwd` event's value, falling
+ * back to the creation-time header `cwd`.
+ * @param session - the session's header and event log.
+ * @returns the effective cwd, or `undefined` when neither source exists.
+ */
+export function resolveSessionCwd(session: CwdBearingSession): string | undefined {
+  for (let index = session.events.length - 1; index >= 0; index -= 1) {
+    const event = session.events[index]
+    if (event?.type === 'session/cwd') return event.data.cwd
+  }
+  return session.header.cwd
 }
 
 /** A fork source: either the live session object or its live store id. */

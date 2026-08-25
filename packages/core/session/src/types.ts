@@ -227,6 +227,22 @@ export interface RequestContext {
  */
 export type RequestHeaderReason = 'initial' | 'resume' | 'change'
 
+/** Payload of the log-only `session/cwd` event. */
+export interface SessionCwdEventData {
+  /** Canonical absolute directory the session now works from. */
+  readonly cwd: string
+  /** Only explicit user rebinds exist today. */
+  readonly source: { readonly kind: 'user' }
+}
+
+/** Header + event-log view enough to fold the effective cwd. */
+export interface CwdBearingSession {
+  /** The session's creation header (only its creation-time `cwd` is read). */
+  readonly header: Pick<SessionHeader, 'cwd'>
+  /** The session's event log, oldest first. */
+  readonly events: readonly SessionEvent[]
+}
+
 /**
  * The merge-extensible, append-only source of truth for an agent interaction.
  * Message history is derived from this log. Every event is lossless JSON and
@@ -311,6 +327,14 @@ export interface SessionEventMap {
    * changes. It does not participate in request reconstruction or header equality.
    */
   'request/context': RequestContext
+  /**
+   * Latest-wins effective working directory. Log-only: it never enters the
+   * model surface. The header's creation-time `cwd` stays the physical
+   * storage identity; readers that affect the model (system prompt, tool
+   * path resolution, sandbox root) fold this event instead, mirroring
+   * `agent-preset/selected`.
+   */
+  'session/cwd': SessionCwdEventData
   /**
    * Marks the end of a constructor seed. Events before it have smaller seq
    * values and came from the seed (resume, fork, or replay); this lifecycle
