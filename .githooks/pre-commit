@@ -1,0 +1,61 @@
+#!/bin/sh
+# .githooks/pre-commit — 文档治理守卫（per-repo 自包含，由 doc_dedup_guard.py init 部署）
+#
+# 机制：提交前拦截「文档过度生产 / 内容重复」三类违规：
+#   1) ssot  : docs/ 与 deliverables/ 同名碰撞 → 硬阻断（违反 SSOT 铁律）
+#   2) gate  : 新增/修改的 .md 与异树既有文档近似度 ≥ 0.90 → 阻断（应更新既有而非新建）
+#   3) scan  : 全量冗余聚类 → 仅生成报告 docs/_dedup_report.md，不阻断
+#
+# 本脚本随仓库自包含（.githooks/dedup/），不依赖任何外部工具目录。
+# 紧急跳过： git commit --no-verify
+set -e
+
+ROOT=$(git rev-parse --show-toplevel)
+GUARD="$ROOT/.githooks/dedup/doc_dedup_guard.py"
+PY="${PYTHON:-python3}"
+
+# 0) 既有 gitignore 严格校验（脚本存在时执行；warn-only 不阻断）。
+#    注意：必须 warn-only 而非 exit 1——本守卫的 scan 步骤会生成 docs/_dedup_report.{md,json}，
+#    且仓库已有「已跟踪却命中 .gitignore」的历史文件；若阻断会与自身生成的产物自相矛盾。
+if [ -f "$ROOT/scripts/validate_gitignore_compliance.py" ]; then
+  if ! "$PY" "$ROOT/scripts/validate_gitignore_compliance.py"; then
+    echo "⚠️ 命中 .gitignore 严格规则（见 scripts/validate_gitignore_compliance.py）；建议清理后再提交（仅警告，不阻断）。"
+  fi
+fi
+
+if [ ! -f "$GUARD" ]; then
+  echo "⚠️ 文档治理守卫未部署：请运行 \`python3 doc_dedup_guard.py init\`（或重新 clone 含 .githooks 的仓库）。"
+  exit 1
+fi
+
+# 1) 双源碰撞硬阻断
+if ! "$PY" "$GUARD" ssot --docs "$ROOT/docs" --deliverables "$ROOT/deliverables"; then
+  echo "❌ 双源碰撞：deliverables/ 与 docs/ 存在同名文档，违反 SSOT（docs/ 唯一权威）。"
+  echo "   处置：将 deliverables/ 副本改名归档至 deliverables/_archive/，保留 docs/ 版。"
+  exit 1
+fi
+
+# 2) 新增文档近似重复检查（仅对 Added 生效，不阻断既有文档正常修改）
+CHANGED=$(git diff --cached --name-only --diff-filter=A | grep -E '\.md$' || true)
+for f in $CHANGED; do
+  if echo "$f" | grep -q '_archive/'; then
+    continue
+  fi
+  if echo "$f" | grep -q '^deliverables/'; then
+    CORPUS="$ROOT/docs"
+  else
+    CORPUS="$ROOT/deliverables"
+  fi
+  if ! "$PY" "$GUARD" gate "$ROOT/$f" --corpus "$CORPUS" --threshold 0.90; then
+    echo "❌ 近似重复：$f 与异树既有文档高度相似，应更新既有文档而非新建。"
+    echo "   如需豁免：git commit --no-verify（并事后在 docs/_dedup_report.md 登记）。"
+    exit 1
+  fi
+done
+
+# 3) 生成清算报告（不阻断）
+"$PY" "$GUARD" scan \
+  --docs "$ROOT/docs" --deliverables "$ROOT/deliverables" \
+  --md "$ROOT/docs/_dedup_report.md" --json "$ROOT/docs/_dedup_report.json" || true
+
+exit 0
