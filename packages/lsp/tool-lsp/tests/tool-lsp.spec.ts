@@ -53,7 +53,7 @@ function call(ctx: Context, args: unknown, cwd: string | null = workspaceRoot) {
     callId: `c-${++seq}` as never,
     name: 'lsp',
     arguments: args,
-    ...cwd !== null ? { agent: { session: { header: { cwd } } } as never } : {},
+    ...cwd !== null ? { agent: { session: { header: { cwd }, effectiveCwd: () => cwd } } as never } : {},
   })
 }
 

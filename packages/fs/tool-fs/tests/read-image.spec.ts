@@ -127,6 +127,7 @@ function agentOn(model: string | undefined, provider = 'visual', messages: reado
     options: {},
     session: {
       header: { cwd: dir },
+      effectiveCwd: () => dir,
       requestHeader: () => (model === undefined ? undefined : { config: { provider, model } }),
       deriveMessages: () => [...messages],
       append: () => undefined,
@@ -220,7 +221,7 @@ describe('read_image happy path', () => {
     const ctx = await setup()
     const agent = {
       options: { provider: 'visual', model: 'vision-model' },
-      session: { header: { cwd: dir }, requestHeader: () => undefined },
+      session: { header: { cwd: dir }, effectiveCwd: () => dir, requestHeader: () => undefined },
     }
     const result = await readImage(ctx, { file_path: 'red.png' }, agent)
     expect(result.isError).toBe(false)

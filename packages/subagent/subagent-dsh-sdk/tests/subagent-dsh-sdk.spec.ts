@@ -26,8 +26,8 @@ import {
 
 const fakeRuntime = fileURLToPath(new URL('../../../sdk/client/tests/fake-runtime.ts', import.meta.url))
 
-/** A parent Agent stub. The SDK backend reads exactly one thing off it: the session header's cwd (the workspace its child inherits). */
-const fakeParent = { id: 'parent', session: { header: { cwd: process.cwd() } } } as unknown as Agent
+/** A parent Agent stub. The SDK backend reads exactly one thing off it: the session's effective cwd (the workspace its child inherits). */
+const fakeParent = { id: 'parent', session: { header: { cwd: process.cwd() }, effectiveCwd: () => process.cwd() } } as unknown as Agent
 
 function request(text = 'p', signal = new AbortController().signal) {
   return { label: text, prompt: [{ type: 'text' as const, text }], parent: fakeParent, signal }
@@ -464,7 +464,7 @@ describe('dsh-subagent-dsh-sdk provider', () => {
 
   it('fails loud when neither config cwd nor parent session cwd exists', async () => {
     const ctx = await setup()
-    const parent = { id: 'parent', session: { header: {} } } as unknown as Agent
+    const parent = { id: 'parent', session: { header: {}, effectiveCwd: () => undefined } } as unknown as Agent
     await expect(ctx.subagents.start('dsh-sdk', {
       label: 'p', prompt: [{ type: 'text' as const, text: 'p' }], parent, signal: new AbortController().signal,
     }))

@@ -272,6 +272,23 @@ describe('agent loop', () => {
     expect(adapter.requests[0]!.system).toBe('You are an AI agent powered by DeepSeek Harness.\n\nWorking in /work/space.')
   })
 
+  it('resolves {{cwd}} from the effective cwd after a session/cwd event', async () => {
+    const adapter = new MockAdapter([textResponse('ok')])
+    const ctx = await harness(adapter, 'Working in {{cwd}}.')
+    const handle = await ctx.agents.create({
+      sessionId: SessionId('s-cwd-effective'),
+      meta: { cwd: '/old' },
+      agentOptions: { provider: 'mock', model: 'mock' },
+    })
+    handle.agent.session.append('session/cwd', { cwd: '/new', source: { kind: 'user' } })
+
+    send(handle.agent, 'hi')
+    await waitForIdle(ctx, handle.agent)
+
+    expect(adapter.requests[0]!.system).toContain('/new')
+    expect(adapter.requests[0]!.system).not.toContain('/old')
+  })
+
   it('contains a strict-variable render failure: the turn errors, the loop keeps serving turns', async () => {
     // A missing cwd variable must fail one turn without preventing a later valid turn.
     const adapter = new MockAdapter([textResponse('ok after rescue')])

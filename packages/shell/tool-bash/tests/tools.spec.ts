@@ -69,7 +69,7 @@ function registerFakeAgent(ctx: Context, sessionId: string, inject: (...args: un
     id,
     ctx: scopeFiber.ctx,
     inject,
-    session: { id, header: { version: 0, id, createdAt: 0 } },
+    session: { id, header: { version: 0, id, createdAt: 0 }, effectiveCwd: () => undefined },
   } as unknown as Agent
   ctx.agents.register(agent)
   return agent
@@ -211,6 +211,7 @@ function sandboxAgent(
       id,
       header: { version: 0, id, createdAt: 0 },
       events,
+      effectiveCwd: () => undefined,
       append: (type: string, data: Record<string, unknown>) => {
         const event = { type, data }
         events.push(event)
@@ -799,9 +800,9 @@ describe('processOutcome', () => {
 })
 
 describe('session-cwd routing (per-session workdir)', () => {
-  // An agent whose session header carries a cwd (what session/new records).
+  // An agent whose session resolves an effective cwd (what session/cwd folding yields).
   const agentInCwd = (cwd: string) =>
-    ({ inject: () => undefined, session: { header: { version: 0, id: 'c', createdAt: 0, cwd } } }) as unknown as Agent
+    ({ inject: () => undefined, session: { header: { version: 0, id: 'c', createdAt: 0, cwd }, effectiveCwd: () => cwd } }) as unknown as Agent
 
   it('defaults bash to the agent\'s session cwd (not the server launch dir)', async () => {
     const ctx = await setup()

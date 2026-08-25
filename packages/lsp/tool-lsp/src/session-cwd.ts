@@ -1,6 +1,6 @@
 /**
- * Derive the workspace root an `lsp` call resolves against: the calling agent's per-session
- * workspace (`exec.agent.session.header.cwd`), mirroring how the filesystem tools resolve paths.
+ * Derive the workspace root an `lsp` call resolves against: the calling agent's effective
+ * session cwd (`exec.agent.session.effectiveCwd()`), mirroring how the filesystem tools resolve paths.
  * Unlike those tools, LSP has NO provider fallback — a missing cwd fails the call as
  * `LSP_WORKSPACE_REQUIRED`, because the local provider must canonicalize a real workspace before it
  * can start a server.
@@ -15,5 +15,5 @@ import type { ToolExecution } from '@deepseek-ai/dsh-tools'
  * @returns the calling agent's session cwd, or undefined for a non-agent caller.
  */
 export function sessionCwd(exec: ToolExecution): string | undefined {
-  return exec.agent?.session.header.cwd
+  return exec.agent?.session.effectiveCwd()
 }
