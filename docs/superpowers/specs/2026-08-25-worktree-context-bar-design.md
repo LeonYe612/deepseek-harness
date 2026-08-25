@@ -68,17 +68,16 @@ Client (浏览器)                          Host (DSH Node 进程)
 
 ### 3.3 Host：`session.setCwd` 事务（新增 RPC）
 
-现状：`session.create` 之后 cwd 不可变（`packages/host/apiproxy/src/api/sessions.schema.ts:101-110` 仅接受初始 `cwd`/`workspaceId`）；WorkspaceRegistry 按 canonical-cwd 索引归属（`packages/workspace/workspace/src/index.ts:575-606`）。
+现状事实：`SessionHeader` 深冻结、仅在创建时写一次（`packages/core/session/src/index.ts:135`），JSONL 持久化按创建时 cwd 定物理目录并强校验（`packages/session/session-persistence-jsonl/src/format.ts:176-208`、`src/index.ts:807-828`）——header 更新通道不存在。仓库对「创建后可变的 header 语义字段」的唯一先例是 `agentPreset`：记录为 `agent-preset/selected` 事件、读取时事件折叠覆盖 header（`packages/preset/agent-presets/src/session.ts:48-54`），且为「model-visible ⟺ logged」规则（`docs/architecture.md:96`）强制——cwd 喂给系统提示（`packages/core/agent-loop/src/index.ts:353`），纯 header 改写无法从日志重建模型所见。
 
-新增 `session.setCwd`（`packages/host/apiproxy/src/api/sessions.ts` + `sessions.schema.ts`），**一次可失败事务**，按序执行、任一步失败即整体回退：
+**设计：cwd 走同一事件通道。**
 
-1. 校验 session 存在且**非 running**（running 时返回 `session-busy`，UI 侧菜单禁用）；
-2. `realpath` 目标目录，确认存在且为目录（失败 → `worklocation-invalid-path`）；
-3. 更新 session header 的 `cwd` 并持久化（session-persistence）；
-4. WorkspaceRegistry 归属迁移：从旧 workspace 的 `sessionIds` 移除，加入覆盖新 canonical path 的 workspace（已存在则复用，否则 `workspace.create` 语义内联创建）；
-5. 发布事件：`host/workspace-changed`（已有，`events.schema.ts:83`）× 涉及的两方 + 新增 `host/session-cwd-changed` `{ sessionId, cwd }`（`events.schema.ts` 的 HostEvent union 追加）。
-
-事务期间不发布中间态（「Publish state only at its commit point」）。
+1. 新 SessionEvent `session/cwd`：在 `packages/core/session/src/types.ts` 的 `SessionEventMap` 声明成员（log-only，无 surfaceOp，对齐 `session/title` 形态）；payload `{ cwd: string; source: { kind: 'user' } }`；required-on-read（不带 `ignorable`）；`pnpm run gen-persistence-catalog` 再生成 `KNOWN_SESSION_EVENT_TYPES`。
+2. 折叠规则：有效 cwd = 日志最后一条 `session/cwd` 事件的 `cwd`，无则回落 `header.cwd`（header 永远是创建事实，物理布局与 `assertStoredIdentity` 不动）。live 侧提供 `Session.effectiveCwd()`（Session 自有日志折叠，冷投影侧提供纯函数 `resolveSessionCwd({ header, events })`，形态对齐 `resolveSessionPreset`）。
+3. 读取点迁移到 `effectiveCwd()`（六处）：系统提示变量（`agent-loop/src/index.ts:353`）、fs（`packages/fs/tool-fs/src/session-cwd.ts:24`）、bash（`packages/shell/tool-bash/src/index.ts:149`）、lsp（`packages/lsp/tool-lsp/src/session-cwd.ts:18`）、sandbox workspaceRoot（`packages/sandbox/sandbox-policy/src/index.ts:139`）、subagent 子会话继承（`packages/subagent/subagent-dsh-sdk/src/index.ts:104`；fork 子会话同理在创建时采用源会话有效 cwd 作 header 创建事实）。
+4. WorkspaceRegistry 归属按**有效 cwd**判定：live 路径折叠事件；冷路径（`readSessionHeader`，`packages/workspace/workspace/src/index.ts:615-631`）对 header cwd 与 workspace 路径不匹配的会话按需读该会话日志折叠后再判归属，防止重启后掉回旧 workspace。归属迁移 = attach 新 workspace（`entity.ts:109`）+ 旧侧惰性修剪（`entity.ts:205-214`），无原子跨账目操作（现状事实）。
+5. wire 投影：`sessionListFields` 折叠有效 cwd（`packages/host/apiproxy/src/api-proxy.ts:476-492`，照 `:485` 的 preset 折叠形态），`sessionSummarySchema.cwd` 语义变为有效 cwd。
+6. `session.setCwd` RPC 事务（`packages/host/apiproxy/src/api-proxy.ts` sessions 块 + `sessions.schema.ts`）：校验 session 存在且**非 running**（`ctx.agents.get(id)?.status === 'running'` 判定，running 返回 `session-busy`）→ `realpath` 目标目录（失败 → `worklocation-invalid-path`）→ `session.append('session/cwd', …)`（经 `agentFor` 拉起冷会话，对齐 rename 链路）→ registry attach 新 workspace（复用 `ensureWorkspace` adopt 语义，`api-proxy.ts:1651-1659`）→ 提交点发布事件：`host/workspace-changed` ×涉及双方 + 新增 HostFrame `host/session-cwd-changed` `{ sessionId, cwd }`。事务期间不发布中间态。
 
 ### 3.4 Host：`worklocation.*` RPC 域（新增）
 
@@ -121,10 +120,11 @@ interface WorklocationSnapshot {
 
 ### 3.5 Client：`packages/client/ui-worklocation` 包
 
-- 注册新 slot `'conversation.composer.context'`：`{ kind: 'list'; scope: 'session-maybe' }`——渲染于 `'conversation.composer.bar'`（`scope: 'session-maybe'`，`packages/client/ui-conversation/src/client/contract/slots.ts:245`）之上、sticky composer 座位内部；空会话（无 session）时由本地草稿态供给当前路径。slot 在 `ui-conversation` 的 SlotMap 声明（declaring is claiming），`ui-worklocation` 注册条目渲染。
+- 新 slot `'conversation.composer.context'`：**由 ui-conversation 声明、ui-worklocation 占用**（declaring is claiming 的跨包先例：`conversation.input.overlay` = 声明 `ui-conversation/src/client/apply.ts:204` + 类型合并 `ui-input-trigger/src/client/slots.ts:15-26` + 注册 `ui-input-trigger/src/client/index.ts:61-78`）。kind 取 `single`、scope `session-maybe`——与 `'conversation.composer.bar'`（`slots.ts:245`）同形；list + session-maybe 组合全仓无先例，本栏唯一 occupant 就是 ui-worklocation，无需 list。声明三处：ui-conversation `contract/slots.ts` SlotMap + `apply.ts` children 表（:199-212）+ `ConversationRoot.tsx` 渲染点——插在 composer bar（:136）之前，仿 `'conversation.input.dock'` 在 :164 先于 inputBar 的插法；注册 API 为 `ctx.slots.register/inject`（服务 'slots'，`packages/client/runtime/src/client/slots.ts:105`）。空会话（无 session）时 occupant 走全局座（`useSessions`/`useWorkspaces`，PropsRuntime 恒含，`ui-slots/src/index.ts:221`），本地草稿态供给当前路径（先例：ui-conversation `apply.ts:291-305` 的 ABSENT_* 静态源）。
 - 组件：`ContextBar`（三 chip 行）→ `ProjectChip` / `LocationChip` / `BranchChip` + 共享 `ChipMenu`（弹层：互斥打开、Esc 关闭、点外关闭、方向键导航、Enter 选择、loading 态禁交互、error 态内联展示并保留旧选择）。
-- 状态：`useWorklocationSnapshot(sessionId)`——订阅 `host/session-cwd-changed` / `host/workspace-changed` 失效后按需重新 `worklocation.snapshot`；操作期本地 pending 标记，成功以返回快照为准（不乐观更新）。
-- 样式：沿用暗色主题 token 与既有菜单组件（`ui-primitives`），无新主题变量；i18n 走 `ui-worklocation/src/client/locales.ts` 模式（对照 `ui-workspace/src/client/locales.ts`）。
+- 状态：`useWorklocationSnapshot(sessionId)`——订阅 `host/session-cwd-changed` / `host/workspace-changed` 帧失效后按需重新 `worklocation.snapshot`（帧消费先例：`packages/client/runtime/src/client/workspaces/manager.ts:239-249` 的 handleHostEnvelope 分支）；操作期本地 pending 标记，成功以返回快照为准（不乐观更新）。
+- 样式：沿用暗色主题 token 与既有菜单组件（`ui-primitives`），无新主题变量；i18n 走 `locales.ts`（zh 为 key 真源 + `LocaleNamespaceMap` 合并 + `ctx.locale.register`，对照 `packages/client/ui-workspace/src/client/locales.ts`）。
+- 组装三注册面：`packages/bundle/web-app/cordis.patch.yml`（对照 :237-238 ui-workspace 行）、`tsconfig.client.json` aggregate、`packages/bundle/web-app/package.json` dependencies（bare plugin resolver manifest 规则）。
 
 ### 3.6 三菜单行为定义
 
@@ -174,10 +174,13 @@ interface WorklocationSnapshot {
 |---|---|
 | Workspace wire 契约 | `packages/host/apiproxy/src/api/workspace.ts:21-36` |
 | RPC domain 注册模式 | `packages/host/apiproxy/src/api/rpc-map.ts:46-52` |
-| Host 事件 union | `packages/host/apiproxy/src/api/events.schema.ts:72-91` |
+| HostFrame union（host/* 是 wire 帧非 cordis 事件） | `packages/host/apiproxy/src/api/events.ts:127-155` |
 | session.create cwd 语义 | `packages/host/apiproxy/src/api/sessions.schema.ts:101-110` |
 | Workspace 归属索引 | `packages/workspace/workspace/src/index.ts:575-606` |
 | composer bar slot（session-maybe） | `packages/client/ui-conversation/src/client/contract/slots.ts:245` |
-| Host 执行通道 | `packages/shell/shell/src/types.ts:33-45` |
+| Host 执行通道（resolve→run 两步，spec 五必填） | `packages/shell/shell/src/index.ts:85-98` |
 | client locales 模式 | `packages/client/ui-workspace/src/client/locales.ts` |
-| agent 读 cwd | `packages/core/agent-loop/src/index.ts:353` |
+| header 不可变 + 唯一变更先例 | `packages/core/session/src/index.ts:135`；`packages/preset/agent-presets/src/session.ts:48-54` |
+| cwd 六读取点 | `agent-loop/src/index.ts:353`；fs `session-cwd.ts:24`；bash `tool-bash/src/index.ts:149`；lsp `session-cwd.ts:18`；`sandbox-policy/src/index.ts:139`；`subagent-dsh-sdk/src/index.ts:104` |
+| wire 折叠先例 | `packages/host/apiproxy/src/api-proxy.ts:476-492` |
+| 事件目录（生成） | `packages/core/session/src/known-event-types.ts`（`pnpm run gen-persistence-catalog`） |
