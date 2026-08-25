@@ -673,6 +673,18 @@ const SCENARIOS: Scenario[] = [
     headerClass: 'sandbox',
     env: { DSH_PERMISSION_MODE: 'workspace-write' },
   },
+  // Authored keyless replay: under a danger-full-access deployment the
+  // escalation fields stay advertised while approval is disabled, so a
+  // scripted model turn repeating the redundant pair (equal target, blank
+  // justification) must execute at the standing mode instead of failing
+  // before execution.
+  {
+    name: 'escalation-redundant',
+    hasModelTurn: true,
+    recorded: false,
+    headerClass: 'sandbox',
+    env: { DSH_PERMISSION_MODE: 'danger-full-access' },
+  },
   // Unlike ordinary snapshots, this session cwd is outside the platform temp
   // roots that workspace-write always grants. The overlay points the
   // deployment fallback at /tmp, so a successful relative write proves the

@@ -1,0 +1,6 @@
+# Bilingual-pair consistency record (docs/i18n/README.md): the git blob hash of each
+# side as of the last confirmed-consistent state. Both languages carry equal authority;
+# after editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-08-25-redundant-sandbox-escalation-noop.md
+2026-08-25-redundant-sandbox-escalation-noop.md: cc1147c6e5e13aefbce6f12947f8dff07f67f9bd
+2026-08-25-redundant-sandbox-escalation-noop.zh.md: 3781badbbc0e3db14898c07c136c67ea93f16d2d

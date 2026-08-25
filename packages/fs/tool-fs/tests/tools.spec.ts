@@ -916,9 +916,35 @@ describe('sandbox escalation API (write/edit)', () => {
 
   it('rejects the escalation argument pairing (one field without the other)', async () => {
     const { ctx } = await setupConfining()
-    const missing = await call(ctx, 'write', { file_path: 'a.txt', content: 'x', sandbox_permissions: 'workspace-write' }, escalationAgent())
+    // danger-full-access is strictly wider than the workspace-write standing
+    // mode, so the pairing rules still guard a real widening ask.
+    const missing = await call(ctx, 'write', { file_path: 'a.txt', content: 'x', sandbox_permissions: 'danger-full-access' }, escalationAgent())
     expect(missing.isError).toBe(true)
     expect(text(missing)).toContain('sandbox_permissions requires a justification')
+  })
+
+  it('a redundant escalation (at or below the effective mode) stamps the standing policy without prompting', async () => {
+    const { ctx, fs } = await setupConfining({ approval: true })
+    const prompted = vi.fn()
+    ctx.on('approval/request', () => { prompted(); return Promise.resolve('allowed-once' as const) })
+    const agent = escalationAgent([{ type: 'sandbox/mode', data: { mode: 'danger-full-access' } }])
+    // Equal target with the incident's blank justification: the redundant pair
+    // must not block the mutation.
+    const equal = await call(ctx, 'write', {
+      file_path: 'a.txt',
+      content: 'x',
+      sandbox_permissions: 'danger-full-access',
+      justification: '',
+    }, agent)
+    expect(equal.isError).toBe(false)
+    // A narrower target with no justification at all is redundant the same way.
+    const narrower = await call(ctx, 'write', { file_path: 'b.txt', content: 'y', sandbox_permissions: 'workspace-write' }, agent)
+    expect(narrower.isError).toBe(false)
+    expect(fs.stamped).toEqual([
+      { mode: 'danger-full-access', workspaceRoot: resolve('/session-project') },
+      { mode: 'danger-full-access', workspaceRoot: resolve('/session-project') },
+    ])
+    expect(prompted).not.toHaveBeenCalled()
   })
 
   it('sandbox_permissions under a non-confining backend fails closed (unadvertised field still reaches execute)', async () => {

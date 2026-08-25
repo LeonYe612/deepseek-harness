@@ -602,23 +602,44 @@ describe('sandbox escalation through the generic task producer', () => {
     }
   })
 
-  it('rejects injected escalation without a sandbox and non-widening escalation without prompting', async () => {
+  it('rejects injected escalation without a sandbox and an unknown effective mode without prompting', async () => {
     const plain = await setup()
     expect(text(await call(plain, 'bash', escalate))).toContain('not available in this composition')
 
     const { ctx } = await setupSandboxed(true)
     const prompted = vi.fn()
     ctx.on('approval/request', () => { prompted(); return Promise.resolve<ApprovalOutcome>('allowed-once') })
-    const result = await call(ctx, 'bash', { ...escalate, sandbox_permissions: 'workspace-write' }, sandboxAgent('workspace-write'))
-    expect(text(result)).toContain('not strictly wider')
-    expect(prompted).not.toHaveBeenCalled()
-
     const malformed = sandboxAgent()
     ;(malformed.session.events as unknown as Array<{ type: string; data: { mode: string } }>).push({
       type: 'sandbox/mode',
       data: { mode: 'unknown-mode' },
     })
     expect(text(await call(ctx, 'bash', escalate, malformed))).toContain('not strictly wider')
+    expect(prompted).not.toHaveBeenCalled()
+  })
+
+  it('executes a redundant escalation at the standing mode without prompting (equal or narrower target)', async () => {
+    const { ctx, bash } = await setupSandboxed(true)
+    const prompted = vi.fn()
+    ctx.on('approval/request', () => { prompted(); return Promise.resolve<ApprovalOutcome>('allowed-once') })
+    const agent = sandboxAgent('danger-full-access')
+    // Equal target with the incident's blank justification: the redundant pair
+    // must not block the call.
+    const equal = await call(ctx, 'bash', {
+      ...escalate,
+      sandbox_permissions: 'danger-full-access',
+      justification: '',
+    }, agent)
+    expect(equal.isError).toBe(false)
+    // A narrower target with no justification at all is redundant the same way.
+    const narrower = await call(ctx, 'bash', {
+      command: 'true',
+      description: 'test escalation',
+      sandbox_permissions: 'workspace-write',
+    }, agent)
+    expect(narrower.isError).toBe(false)
+    expect(bash.modes).toEqual(['danger-full-access', 'danger-full-access'])
+    expect(prompted).not.toHaveBeenCalled()
   })
 
   it('fails closed when approval cannot be routed', async () => {

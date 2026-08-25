@@ -12,6 +12,7 @@ import {
   WIDER_MODES,
   approveEscalation,
   escalationHintMarker,
+  resolveEscalationArgs,
   sandboxDenialMarker,
   validateEscalationArgs,
 } from '@deepseek-ai/dsh-sandbox'
@@ -39,6 +40,42 @@ describe('validateEscalationArgs', () => {
     expect(() => { validateEscalationArgs('workspace-write', undefined) }).toThrow(/requires a justification/)
     expect(() => { validateEscalationArgs(undefined, 'orphan reason') }).toThrow(/only valid together with sandbox_permissions/)
     expect(() => { validateEscalationArgs('workspace-write', '   ') }).toThrow(/non-empty sentence/)
+  })
+})
+
+describe('resolveEscalationArgs', () => {
+  it('drops the pair when the request sits at or below the effective mode (equal or narrower)', () => {
+    expect(resolveEscalationArgs({ sandbox_permissions: 'danger-full-access', justification: '' }, 'danger-full-access')).toEqual({})
+    // The pairing rules would reject both of these; redundancy outranks them.
+    expect(resolveEscalationArgs({ sandbox_permissions: 'danger-full-access' }, 'danger-full-access')).toEqual({})
+    expect(resolveEscalationArgs({ sandbox_permissions: 'workspace-write' }, 'danger-full-access')).toEqual({})
+    expect(resolveEscalationArgs({ sandbox_permissions: 'read-only', justification: 'why' }, 'workspace-write')).toEqual({})
+    expect(resolveEscalationArgs({ sandbox_permissions: 'read-only' }, 'read-only')).toEqual({})
+  })
+
+  it('keeps a strictly-wider request, absent fields, an unknown mode, and an undefined effective mode', () => {
+    const wider = { sandbox_permissions: 'workspace-write', justification: 'the workspace needs it' }
+    expect(resolveEscalationArgs(wider, 'read-only')).toBe(wider)
+    expect(resolveEscalationArgs(wider, undefined)).toBe(wider)
+    const orphan = { justification: 'orphan reason' }
+    expect(resolveEscalationArgs(orphan, 'read-only')).toBe(orphan)
+    const unknown = { sandbox_permissions: 'unknown-mode', justification: 'why' }
+    expect(resolveEscalationArgs(unknown, 'danger-full-access')).toBe(unknown)
+    // An unknown effective mode stays fail-closed for the strictly-wider check.
+    expect(resolveEscalationArgs(wider, 'unknown-mode' as never)).toBe(wider)
+  })
+
+  it('agrees with the strictly-wider ladder for every mode pair', () => {
+    const modes = ['read-only', 'workspace-write', 'danger-full-access'] as const
+    for (const effectiveMode of modes) {
+      for (const requestedMode of modes) {
+        const dropped = resolveEscalationArgs(
+          { sandbox_permissions: requestedMode, justification: 'why' },
+          effectiveMode,
+        ).sandbox_permissions === undefined
+        expect(dropped).toBe(!(WIDER_MODES[effectiveMode] ?? []).includes(requestedMode))
+      }
+    }
   })
 })
 

@@ -232,13 +232,15 @@ function sandboxAgent(
   const events: Array<{ type: string; data?: Record<string, unknown> }> = [{ type: 'turn/start' }]
   if (mode !== undefined) events.push({ type: 'sandbox/mode', data: { mode } })
   const id = SessionId('sandbox-session')
+  const header = { version: 0, id, createdAt: 0 }
   return {
     id,
     ...ctx === undefined ? {} : { ctx: ctx.plugin(() => {}).ctx },
     session: {
       id,
-      header: { version: 0, id, createdAt: 0 },
+      header,
       events,
+      effectiveCwd: () => undefined,
       append: (type: string, data: Record<string, unknown>) => {
         const event = { type, data }
         events.push(event)
@@ -258,10 +260,11 @@ function sandboxAgent(
 function registerFakeAgent(ctx: Context, sessionId: string): Agent {
   const scopeFiber = ctx.plugin(() => {})
   const id = SessionId(sessionId)
+  const header = { version: 0, id, createdAt: 0 }
   const agent = {
     id,
     ctx: scopeFiber.ctx,
-    session: { id, header: { version: 0, id, createdAt: 0 }, events: [] },
+    session: { id, header, events: [], effectiveCwd: () => (header as { cwd?: string }).cwd },
   } as unknown as Agent
   ctx.agents.register(agent)
   return agent
@@ -581,23 +584,44 @@ describe('sandbox escalation through ctx.approval', () => {
     expect(schema.parameters.properties).not.toHaveProperty('sandbox_permissions')
   })
 
-  it('rejects injected escalation without a sandbox and non-widening escalation without prompting', async () => {
+  it('rejects injected escalation without a sandbox and an unknown effective mode without prompting', async () => {
     const plain = await setup()
     expect(text(await call(plain.ctx, 'pwsh', escalate))).toContain('not available in this composition')
 
     const { ctx } = await setupSandboxed(true)
     const prompted = vi.fn()
     ctx.on('approval/request', () => { prompted(); return Promise.resolve<ApprovalOutcome>('allowed-once') })
-    const result = await call(ctx, 'pwsh', { ...escalate, sandbox_permissions: 'workspace-write' }, sandboxAgent('workspace-write'))
-    expect(text(result)).toContain('not strictly wider')
-    expect(prompted).not.toHaveBeenCalled()
-
     const malformed = sandboxAgent()
     ;(malformed.session.events as unknown as Array<{ type: string; data: { mode: string } }>).push({
       type: 'sandbox/mode',
       data: { mode: 'unknown-mode' },
     })
     expect(text(await call(ctx, 'pwsh', escalate, malformed))).toContain('not strictly wider')
+    expect(prompted).not.toHaveBeenCalled()
+  })
+
+  it('executes a redundant escalation at the standing mode without prompting (equal or narrower target)', async () => {
+    const { ctx, bash } = await setupSandboxed(true)
+    const prompted = vi.fn()
+    ctx.on('approval/request', () => { prompted(); return Promise.resolve<ApprovalOutcome>('allowed-once') })
+    const agent = sandboxAgent('danger-full-access')
+    // Equal target with the incident's blank justification: the redundant pair
+    // must not block the call.
+    const equal = await call(ctx, 'pwsh', {
+      ...escalate,
+      sandbox_permissions: 'danger-full-access',
+      justification: '',
+    }, agent)
+    expect(equal.isError).toBe(false)
+    // A narrower target with no justification at all is redundant the same way.
+    const narrower = await call(ctx, 'pwsh', {
+      command: 'Write-Output ok',
+      description: 'test escalation',
+      sandbox_permissions: 'workspace-write',
+    }, agent)
+    expect(narrower.isError).toBe(false)
+    expect(bash.modes).toEqual(['danger-full-access', 'danger-full-access'])
+    expect(prompted).not.toHaveBeenCalled()
   })
 
   it('fails closed when approval cannot be routed', async () => {

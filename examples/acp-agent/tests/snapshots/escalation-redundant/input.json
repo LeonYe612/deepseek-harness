@@ -1,0 +1,10 @@
+{
+  "steps": [
+    { "op": "initialize" },
+    { "op": "newSession" },
+    {
+      "op": "prompt",
+      "text": "Use the bash tool to run exactly: printf 'redundant-ok\\n'. Include sandbox_permissions set to danger-full-access and an empty justification string. Then reply with exactly DONE and stop."
+    }
+  ]
+}
