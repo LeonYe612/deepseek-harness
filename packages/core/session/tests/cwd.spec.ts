@@ -21,6 +21,16 @@ describe('Session.effectiveCwd', () => {
     expect(session.effectiveCwd()).toBe('/newer')
   })
 
+  it('keeps an empty-string cwd event as a value, not a missing one', async () => {
+    const { ctx } = await setup()
+    const session = ctx.sessions.create(SessionId('cwd-empty'), { meta: { cwd: '/old' } })
+    session.append('session/cwd', { cwd: '', source: { kind: 'user' } })
+    expect(session.effectiveCwd()).toBe('')
+    // A later non-cwd append forces a re-fold; the standing '' must survive it.
+    session.append('turn/start', { turn: 1 })
+    expect(session.effectiveCwd()).toBe('')
+  })
+
   it('keeps the folded value across unrelated events and stays undefined without any source', async () => {
     const { ctx } = await setup()
     const session = ctx.sessions.create(SessionId('cwd-interleaved'), { meta: { cwd: '/old' } })

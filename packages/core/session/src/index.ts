@@ -712,20 +712,20 @@ export class Session {
    * The session's effective working directory: the latest `session/cwd`
    * event's value, falling back to the creation-time header `cwd`. The
    * header never changes; model-visible readers must use this fold — the
-   * live twin of {@link resolveSessionCwd}.
+   * live twin of {@link resolveSessionCwd}. Each new log suffix is folded
+   * once, so a read costs O(new events).
    * @returns the effective cwd, or `undefined` when neither source exists.
    */
   effectiveCwd(): string | undefined {
     if (this.cwdFold === null || this.cwdFoldSeq < this.log.length) {
-      let cwd: string | undefined
-      for (let index = this.log.length - 1; index >= 0; index -= 1) {
-        const event = this.log[index]
-        if (event?.type === 'session/cwd') {
-          cwd = event.data.cwd
-          break
-        }
+      let cwd: string | undefined = this.cwdFold ?? undefined
+      for (const event of this.log.slice(this.cwdFoldSeq)) {
+        if (event.type === 'session/cwd') cwd = event.data.cwd
       }
-      this.cwdFold = cwd ?? this.header.cwd
+      // The header backs the first fold only: a completed fold has already
+      // folded it in, and the header never changes.
+      if (cwd === undefined && this.cwdFold === null) cwd = this.header.cwd
+      this.cwdFold = cwd
       this.cwdFoldSeq = this.log.length
     }
     return this.cwdFold ?? undefined
